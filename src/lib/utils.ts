@@ -80,4 +80,25 @@ export function formatDescription(desc: string | null | undefined): string {
   return desc.replace(/\s*\[Debt:[^\]]+\]/gi, '').trim();
 }
 
+const DEBT_CATEGORIES = new Set([
+  'borrowed / loan taken',
+  'debt collection',
+  'debt repayment',
+  'lent / loan given',
+]);
+
+/**
+ * Returns true if a transaction represents a debt/loan cash flow
+ * (borrowing, lending, repayment, or collection) rather than earned income or normal expense.
+ */
+export function isDebtTransaction(tx: {
+  category?: string | null;
+  description?: string | null;
+}): boolean {
+  const cat = (tx.category || '').trim().toLowerCase();
+  if (DEBT_CATEGORIES.has(cat)) return true;
+  if (tx.description && /\[Debt:[^\]]+\]/i.test(tx.description)) return true;
+  return false;
+}
+
 

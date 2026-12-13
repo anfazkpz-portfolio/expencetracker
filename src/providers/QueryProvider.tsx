@@ -38,20 +38,8 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(() => getQueryClient());
 
   useEffect(() => {
-    // One-time cache purge for client browsers after clearing trial entries
+    // Expose manual cache reset utility in browser console (never auto-purge user data on mount)
     if (typeof window !== 'undefined') {
-      const hasPurged = localStorage.getItem(PURGE_FLAG);
-      if (!hasPurged) {
-        localStorage.removeItem('cashmanager_milk_subscription');
-        clearAllOfflineData().finally(() => {
-          queryClient.clear();
-          queryClient.invalidateQueries();
-          localStorage.setItem(PURGE_FLAG, 'true');
-          console.log('[CacheManager] Local browser caches purged to ensure fresh clean DB state.');
-        });
-      }
-
-      // Expose manual cache reset utility in browser console
       (window as any).clearCashManagerCache = async () => {
         await clearAllOfflineData();
         queryClient.clear();

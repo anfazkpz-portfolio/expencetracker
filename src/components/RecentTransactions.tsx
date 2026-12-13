@@ -1,16 +1,39 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, ArrowUpRight, ArrowDownRight } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, ArrowDownRight, Trash2 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { formatCurrency, formatDateDDMMYYYY, formatDescription } from '@/lib/utils';
 import { useTransactions } from '@/lib/queries/hooks';
+import { QUERY_KEYS } from '@/lib/queries/keys';
+import { invalidateFinanceQueries } from '@/lib/queries/invalidation';
+import { deleteTransaction } from '@/lib/supabase/api';
 import { ScrollReveal } from '@/components/animations/MotionWrapper';
 import type { Transaction } from '@/types/database';
 
 export function RecentTransactions() {
+  const queryClient = useQueryClient();
   const { data: allTransactions = [], isLoading } = useTransactions(250);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const transactions = allTransactions.slice(0, 6);
+
+  const handleDelete = async (id: string) => {
+    if (!confirm('Delete this transaction?')) return;
+    setDeletingId(id);
+    try {
+      queryClient.setQueriesData<Transaction[]>(
+        { queryKey: QUERY_KEYS.transactionsRoot },
+        (old) => (old ? old.filter((t) => t.id !== id) : old)
+      );
+      const ok = await deleteTransaction(id);
+      if (ok) {
+        invalidateFinanceQueries('transactions');
+      }
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   return (
     <ScrollReveal className="rounded-xl border border-neutral-200/80 bg-white shadow-xs">
@@ -78,7 +101,7 @@ export function RecentTransactions() {
                   </div>
                 </div>
 
-                <div className="text-right shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   <span
                     className={`text-xs font-bold tracking-tight ${
                       isIncome ? 'text-emerald-600' : 'text-neutral-900'
@@ -86,6 +109,16 @@ export function RecentTransactions() {
                   >
                     {isIncome ? '+' : '-'} {formatCurrency(Number(tx.amount))}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(tx.id)}
+                    disabled={deletingId === tx.id}
+                    aria-label="Delete transaction"
+                    title="Delete entry"
+                    className="rounded-lg p-1 text-neutral-400 hover:bg-rose-50 hover:text-rose-600 transition-colors disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
             );

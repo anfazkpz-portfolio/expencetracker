@@ -27,7 +27,7 @@ import {
   useSwiggyIncomes,
   useDailyMilkLogs,
 } from '@/lib/queries/hooks';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, isDebtTransaction } from '@/lib/utils';
 import {
   PageTransition,
   StaggerContainer,
@@ -88,9 +88,9 @@ export default function ReportsPage() {
     [milkLogs, filterByPeriod]
   );
 
-  // Calculations
+  // Calculations (exclude debt/loan cash flows from Income & Expense totals)
   const txIncome = filteredTxs
-    .filter((t) => t.type === 'income')
+    .filter((t) => t.type === 'income' && !isDebtTransaction(t))
     .reduce((sum, t) => sum + Number(t.amount), 0);
 
   const swiggyNet = filteredSwiggy.reduce(
@@ -105,7 +105,16 @@ export default function ReportsPage() {
   const totalIncome = txIncome + swiggyNet;
 
   const txExpense = filteredTxs
-    .filter((t) => t.type === 'expense')
+    .filter((t) => t.type === 'expense' && !isDebtTransaction(t))
+    .reduce((sum, t) => sum + Number(t.amount), 0);
+
+  // Debt / liability cash flows (affect My Cash, kept separate from operating Income & Expense)
+  const debtInflow = filteredTxs
+    .filter((t) => t.type === 'income' && isDebtTransaction(t))
+    .reduce((sum, t) => sum + Number(t.amount), 0);
+
+  const debtOutflow = filteredTxs
+    .filter((t) => t.type === 'expense' && isDebtTransaction(t))
     .reduce((sum, t) => sum + Number(t.amount), 0);
 
   // Note: if user settled milk via transactions, it is already counted in txExpense.
@@ -115,10 +124,28 @@ export default function ReportsPage() {
   const savingsRate =
     totalIncome > 0 ? Math.round((totalSavings / totalIncome) * 100) : 0;
 
-  // Category Breakdown Data (Expenses)
+  const totalCashInflow = totalIncome + debtInflow;
+  const totalCashOutflow = totalExpense + debtOutflow;
+  const netCashFlow = totalCashInflow - totalCashOutflow;
+
+  // Category Breakdown Data (Operating Income)
+  const incomeCategoryMap: Record<string, number> = {};
+  filteredTxs
+    .filter((t) => t.type === 'income' && !isDebtTransaction(t))
+    .forEach((t) => {
+      incomeCategoryMap[t.category] = (incomeCategoryMap[t.category] || 0) + Number(t.amount);
+    });
+  if (swiggyNet > 0) {
+    incomeCategoryMap['Swiggy (Net)'] = (incomeCategoryMap['Swiggy (Net)'] || 0) + swiggyNet;
+  }
+  const incomeCategoryData = Object.entries(incomeCategoryMap)
+    .map(([name, amount]) => ({ name, amount }))
+    .sort((a, b) => b.amount - a.amount);
+
+  // Category Breakdown Data (Expenses, excluding debt repayments/lending)
   const categoryMap: Record<string, number> = {};
   filteredTxs
-    .filter((t) => t.type === 'expense')
+    .filter((t) => t.type === 'expense' && !isDebtTransaction(t))
     .forEach((t) => {
       categoryMap[t.category] = (categoryMap[t.category] || 0) + Number(t.amount);
     });
@@ -378,6 +405,145 @@ export default function ReportsPage() {
               ))}
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Double-Column Accounting & Cash Flow Statement */}
+      <div className="rounded-xl border border-neutral-200/80 bg-white shadow-xs overflow-hidden">
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between border-b border-neutral-100 px-4 py-3 bg-neutral-50/70">
+          <div>
+            <h2 className="text-xs font-bold uppercase tracking-wider text-neutral-800">
+              Double-Column Cash &amp; Accounting Statement
+            </h2>
+            <p className="text-[10px] text-neutral-500">
+              Receipts (Inflow) vs Payments (Outflow) — debt flows separated from operating Income &amp; Expense
+            </p>
+          </div>
+          <span className="text-[10px] font-medium text-neutral-500 capitalize">
+            {selectedPeriod.replace('_', ' ')}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-neutral-200/80">
+          {/* Left Column: Inflows / Receipts */}
+          <div className="flex flex-col justify-between p-4">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between border-b border-emerald-100 pb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                  Inflows (Receipts / Cash Dr)
+                </span>
+                <span className="text-[11px] font-bold text-emerald-700">Amount</span>
+              </div>
+
+              {incomeCategoryData.length === 0 && debtInflow === 0 ? (
+                <p className="py-4 text-center text-xs text-neutral-400">
+                  No inflows recorded for this period.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {incomeCategoryData.map((item) => (
+                    <div key={item.name} className="flex items-center justify-between text-xs">
+                      <span className="text-neutral-700 font-medium">{item.name}</span>
+                      <span className="font-semibold tabular-nums text-emerald-700">
+                        +{formatCurrency(item.amount)}
+                      </span>
+                    </div>
+                  ))}
+                  {debtInflow > 0 && (
+                    <div className="flex items-center justify-between text-xs pt-1.5 border-t border-dashed border-neutral-200">
+                      <span className="text-neutral-600 font-medium">
+                        Borrowed / Debt Collected{' '}
+                        <span className="text-[10px] text-neutral-400">(Liability / Asset)</span>
+                      </span>
+                      <span className="font-semibold tabular-nums text-emerald-700">
+                        +{formatCurrency(debtInflow)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 flex items-center justify-between border-t border-neutral-200 pt-2.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-neutral-700">
+                Total Inflow
+              </span>
+              <span className="text-sm font-extrabold tabular-nums text-emerald-700">
+                {formatCurrency(totalCashInflow)}
+              </span>
+            </div>
+          </div>
+
+          {/* Right Column: Outflows / Payments */}
+          <div className="flex flex-col justify-between p-4">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between border-b border-rose-100 pb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-rose-700">
+                  Outflows (Payments / Cash Cr)
+                </span>
+                <span className="text-[11px] font-bold text-rose-700">Amount</span>
+              </div>
+
+              {categoryData.length === 0 && debtOutflow === 0 ? (
+                <p className="py-4 text-center text-xs text-neutral-400">
+                  No outflows recorded for this period.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {categoryData.map((cat) => (
+                    <div key={cat.name} className="flex items-center justify-between text-xs">
+                      <span className="text-neutral-700 font-medium">{cat.name}</span>
+                      <span className="font-semibold tabular-nums text-rose-600">
+                        -{formatCurrency(cat.amount)}
+                      </span>
+                    </div>
+                  ))}
+                  {debtOutflow > 0 && (
+                    <div className="flex items-center justify-between text-xs pt-1.5 border-t border-dashed border-neutral-200">
+                      <span className="text-neutral-600 font-medium">
+                        Debt Repaid / Lent{' '}
+                        <span className="text-[10px] text-neutral-400">(Liability / Asset)</span>
+                      </span>
+                      <span className="font-semibold tabular-nums text-rose-600">
+                        -{formatCurrency(debtOutflow)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 flex items-center justify-between border-t border-neutral-200 pt-2.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-neutral-700">
+                Total Outflow
+              </span>
+              <span className="text-sm font-extrabold tabular-nums text-rose-700">
+                {formatCurrency(totalCashOutflow)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Net Balance Footer */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 border-t border-neutral-200 bg-neutral-50/90 px-4 py-3 text-xs">
+          <div className="flex items-center justify-between sm:justify-start sm:gap-2">
+            <span className="text-neutral-500">Operating Net:</span>
+            <span className={`font-bold tabular-nums ${totalSavings >= 0 ? 'text-neutral-900' : 'text-rose-600'}`}>
+              {formatCurrency(totalSavings)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between sm:justify-center sm:gap-2">
+            <span className="text-neutral-500">Debt Cash Net:</span>
+            <span className="font-bold tabular-nums text-neutral-800">
+              {formatCurrency(debtInflow - debtOutflow)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between sm:justify-end sm:gap-2">
+            <span className="font-semibold text-neutral-700">Net Cash Flow:</span>
+            <span className={`font-extrabold tabular-nums ${netCashFlow >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+              {formatCurrency(netCashFlow)}
+            </span>
+          </div>
         </div>
       </div>
     </PageTransition>

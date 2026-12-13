@@ -16,6 +16,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { formatCurrency, formatDateDDMMYYYY } from '@/lib/utils';
 import { settleContactLedger } from '@/lib/ledger/ledgerManager';
 import { deleteDebt } from '@/lib/supabase/api';
+import { invalidateFinanceQueries } from '@/lib/queries/invalidation';
 import type { ContactSummary, LedgerEntry } from '@/types/ledger';
 
 interface ContactLedgerDrawerProps {
@@ -55,6 +56,7 @@ export function ContactLedgerDrawer({
     setIsSettling(true);
     try {
       await settleContactLedger(contact.name);
+      invalidateFinanceQueries('ledger');
       onRefresh();
     } catch (err) {
       console.error('Failed to settle balance:', err);
@@ -69,6 +71,7 @@ export function ContactLedgerDrawer({
     setDeletingId(entry.id);
     try {
       await deleteDebt(entry.id);
+      invalidateFinanceQueries('ledger');
       onRefresh();
     } catch (err) {
       console.error('Failed to delete entry:', err);
@@ -179,11 +182,11 @@ export function ContactLedgerDrawer({
             </div>
           </div>
 
-          {/* Statement Entries List */}
+          {/* Statement Entries List (Double-Column Debit / Credit View) */}
           <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
             <div className="flex items-center justify-between pb-1">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
-                Transaction Statement ({contact.entries.length})
+                Double-Column Statement ({contact.entries.length})
               </span>
               <span className="text-[11px] text-neutral-400">Recent first</span>
             </div>
@@ -195,72 +198,77 @@ export function ContactLedgerDrawer({
                 <p className="text-[10px] text-neutral-400">Use the buttons below to record Give or Take.</p>
               </div>
             ) : (
-              contact.entries.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="flex items-center justify-between rounded-xl border border-neutral-100 bg-white p-3 shadow-2xs hover:border-neutral-200 transition-colors"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <div
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                        entry.type === 'give'
-                          ? 'bg-rose-50 text-rose-600'
-                          : 'bg-emerald-50 text-emerald-600'
-                      }`}
-                    >
-                      {entry.type === 'give' ? (
-                        <ArrowUpRight className="h-4 w-4" />
-                      ) : (
-                        <ArrowDownRight className="h-4 w-4" />
-                      )}
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-semibold text-neutral-900">
-                          {entry.type === 'give' ? 'You Gave' : 'You Got'}
-                        </span>
-                        {entry.status === 'settled' && (
-                          <span className="rounded bg-neutral-100 px-1.5 py-0.5 text-[9px] font-medium text-neutral-500">
-                            Settled
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 text-[10px] text-neutral-400 mt-0.5">
-                        <span>{formatDateDDMMYYYY(entry.date)}</span>
-                        {entry.notes && (
-                          <>
-                            <span>•</span>
-                            <span className="text-neutral-600 italic truncate max-w-[140px]">
-                              {entry.notes}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`text-sm font-bold tracking-tight ${
-                        entry.type === 'give' ? 'text-rose-600' : 'text-emerald-600'
-                      }`}
-                    >
-                      {entry.type === 'give' ? '-' : '+'}
-                      {formatCurrency(entry.amount)}
-                    </span>
-
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteEntry(entry)}
-                      disabled={deletingId === entry.id}
-                      className="rounded-md p-1 text-neutral-300 hover:bg-neutral-100 hover:text-red-500 transition-colors"
-                      title="Delete entry"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+              <div className="rounded-xl border border-neutral-200/80 bg-white overflow-hidden">
+                {/* Double-Column Header */}
+                <div className="grid grid-cols-12 gap-2 border-b border-neutral-100 bg-neutral-50/90 px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-neutral-500">
+                  <div className="col-span-5">Date / Note</div>
+                  <div className="col-span-3 text-right text-rose-700">Gave (Dr)</div>
+                  <div className="col-span-3 text-right text-emerald-700">Got (Cr)</div>
+                  <div className="col-span-1" />
                 </div>
-              ))
+
+                {/* Entries */}
+                <div className="divide-y divide-neutral-100">
+                  {contact.entries.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="grid grid-cols-12 items-center gap-2 px-3 py-2.5 hover:bg-neutral-50/60 transition-colors"
+                    >
+                      <div className="col-span-5 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-neutral-900">
+                            {formatDateDDMMYYYY(entry.date)}
+                          </span>
+                          {entry.status === 'settled' && (
+                            <span className="rounded bg-neutral-100 px-1 py-0.5 text-[9px] font-medium text-neutral-500">
+                              Settled
+                            </span>
+                          )}
+                        </div>
+                        {entry.notes && (
+                          <p className="truncate text-[10px] text-neutral-500 italic mt-0.5">
+                            {entry.notes}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="col-span-3 text-right text-xs font-bold tabular-nums text-rose-600">
+                        {entry.type === 'give' ? formatCurrency(entry.amount) : '—'}
+                      </div>
+
+                      <div className="col-span-3 text-right text-xs font-bold tabular-nums text-emerald-600">
+                        {entry.type === 'take' ? formatCurrency(entry.amount) : '—'}
+                      </div>
+
+                      <div className="col-span-1 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteEntry(entry)}
+                          disabled={deletingId === entry.id}
+                          className="rounded-md p-1 text-neutral-300 hover:bg-neutral-100 hover:text-red-500 transition-colors"
+                          title="Delete entry"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Double-Column Totals Footer */}
+                <div className="grid grid-cols-12 items-center gap-2 border-t border-neutral-200 bg-neutral-50/90 px-3 py-2.5">
+                  <div className="col-span-5 text-[11px] font-bold uppercase tracking-wider text-neutral-700">
+                    Totals
+                  </div>
+                  <div className="col-span-3 text-right text-xs font-bold tabular-nums text-rose-700">
+                    {formatCurrency(contact.totalGiven)}
+                  </div>
+                  <div className="col-span-3 text-right text-xs font-bold tabular-nums text-emerald-700">
+                    {formatCurrency(contact.totalTaken)}
+                  </div>
+                  <div className="col-span-1" />
+                </div>
+              </div>
             )}
           </div>
 

@@ -186,24 +186,59 @@ export interface ExternalFundsResponse {
  * Protects external databases and APIs from redundant hits.
  * Served directly from cache across page navigation.
  */
+const EXTERNAL_FUNDS_CACHE_KEY = 'cashmanager_external_funds_cache';
+
 export function useExternalFunds() {
   return useQuery<ExternalFundsResponse>({
     queryKey: QUERY_KEYS.externalFunds,
     queryFn: async () => {
-      const res = await fetch(`/api/funds?t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: {
-          'Cache-Control': 'no-cache, no-store, must-revalidate',
-          Pragma: 'no-cache',
-        },
-      });
-      if (!res.ok) {
-        throw new Error(`Failed to fetch external funds (${res.status})`);
+      let cachedFunds: ExternalFundsResponse | null = null;
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = localStorage.getItem(EXTERNAL_FUNDS_CACHE_KEY);
+          if (raw) cachedFunds = JSON.parse(raw);
+        } catch {
+          // ignore parse errors
+        }
       }
-      return res.json();
+
+      try {
+        const res = await fetch(`/api/funds?t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: {
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            Pragma: 'no-cache',
+          },
+        });
+        if (!res.ok) {
+          if (cachedFunds) return cachedFunds;
+          throw new Error(`Failed to fetch external funds (${res.status})`);
+        }
+        const fresh: ExternalFundsResponse = await res.json();
+
+        // Preserve individual fund values if a transient error occurred on one source
+        const merged: ExternalFundsResponse = {
+          roomFund: fresh.roomFund?.error && cachedFunds?.roomFund ? cachedFunds.roomFund : fresh.roomFund,
+          itLabFund: fresh.itLabFund?.error && cachedFunds?.itLabFund ? cachedFunds.itLabFund : fresh.itLabFund,
+          storeFund: fresh.storeFund?.error && cachedFunds?.storeFund ? cachedFunds.storeFund : fresh.storeFund,
+        };
+
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem(EXTERNAL_FUNDS_CACHE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+        return merged;
+      } catch (err) {
+        if (cachedFunds) return cachedFunds;
+        throw err;
+      }
     },
     // External APIs (Google Sheets, MongoDB, external Supabase) can be cached safely across page transitions
     staleTime: 1000 * 60 * 5,
+    placeholderData: (prev) => prev,
   });
 }
 

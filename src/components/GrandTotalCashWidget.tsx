@@ -17,7 +17,7 @@ import { useTransactions, useSwiggyIncomes, useExternalFunds } from '@/lib/queri
 import { QUERY_KEYS } from '@/lib/queries/keys';
 import { formatCurrency, parseCurrencyToNumber } from '@/lib/utils';
 import { CardMotion } from '@/components/animations/MotionWrapper';
-import { clearAllOfflineData } from '@/lib/offline/db';
+import { syncPendingOutbox } from '@/lib/offline/syncEngine';
 
 interface BalanceBreakdown {
   mainBalance: number;
@@ -112,8 +112,8 @@ export function GrandTotalCashWidget() {
   const queryClient = useQueryClient();
 
   const handleRefresh = async () => {
-    // Clear offline cache and invalidate React Query cache to force bypass, then refetch all data fresh
-    await clearAllOfflineData().catch(() => {});
+    // Flush any pending offline changes first, then refresh all queries without wiping local cache
+    await syncPendingOutbox().catch(() => {});
     await Promise.all([
       queryClient.invalidateQueries(),
       refetchFunds(),

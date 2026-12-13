@@ -2,6 +2,7 @@ import { supabase } from '@/lib/supabase/client';
 import { createClient } from '@supabase/supabase-js';
 import { MongoClient } from 'mongodb';
 import { LAB_CONFIG, STORE_CONFIG, ROOM_SHEET_CONFIG } from '@/lib/fundsConfig';
+import { isDebtTransaction } from '@/lib/utils';
 
 // ============================================================================
 // TOOL 1: Financial Summary (Income, Expense, Savings)
@@ -29,9 +30,9 @@ export async function getFinancialSummary(period: 'month' | 'all' = 'month') {
 
     const filterFn = period === 'month' ? (dateStr: string) => isCurrentMonth(dateStr) : () => true;
 
-    // Income
+    // Income (exclude debt/loan inflows)
     const txIncome = txs
-      .filter((t) => t.type === 'income' && filterFn(t.date))
+      .filter((t) => t.type === 'income' && !isDebtTransaction(t) && filterFn(t.date))
       .reduce((sum, t) => sum + Number(t.amount), 0);
 
     const swiggyNet = swiggy
@@ -47,16 +48,18 @@ export async function getFinancialSummary(period: 'month' | 'all' = 'month') {
 
     const totalIncome = txIncome + swiggyNet;
 
-    // Expenses
+    // Expenses (exclude debt/loan repayments & lending)
     const txExpense = txs
-      .filter((t) => t.type === 'expense' && filterFn(t.date))
+      .filter((t) => t.type === 'expense' && !isDebtTransaction(t) && filterFn(t.date))
       .reduce((sum, t) => sum + Number(t.amount), 0);
 
     const milkExpense = milk
       .filter((m) => m.status === 'paid' && filterFn(m.date))
       .reduce((sum, m) => sum + Number(m.amount), 0);
 
-    const totalExpense = txExpense + milkExpense;
+    // Note: settled Milk Bill payments are already recorded in transactions ('Milk Bill'),
+    // so totalExpense uses txExpense to avoid double-counting.
+    const totalExpense = txExpense;
     const totalSavings = totalIncome - totalExpense;
     const savingsRate = totalIncome > 0 ? Math.round((totalSavings / totalIncome) * 100) : 0;
 

@@ -25,8 +25,6 @@ const DEFAULT_INCOME_CATEGORIES = [
   'Investments',
   'Gifts',
   'Cashback',
-  'Borrowed / Loan Taken',
-  'Debt Collection',
 ];
 
 interface TransactionFormProps {

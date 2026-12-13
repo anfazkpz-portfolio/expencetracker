@@ -10,7 +10,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, isDebtTransaction } from '@/lib/utils';
 import {
   useTransactions,
   useSwiggyIncomes,
@@ -52,8 +52,8 @@ export function DashboardStats() {
     const currentMonth = now.getMonth();
     const currentYear = now.getFullYear();
 
-    // All-time income & expense for liquid balance
-    const txIncome = txs
+    // All-time cash inflows & outflows for liquid balance (includes borrowed cash & debt repayments)
+    const allTxInflows = txs
       .filter((t) => t.type === 'income')
       .reduce((sum, t) => sum + Number(t.amount), 0);
     const swiggyNet = swiggy.reduce(
@@ -64,23 +64,23 @@ export function DashboardStats() {
           Number(s.fuel_expense || 0)),
       0
     );
-    const totalInc = txIncome + swiggyNet;
+    const totalCashInflows = allTxInflows + swiggyNet;
 
-    const txExpense = txs
+    const allTxOutflows = txs
       .filter((t) => t.type === 'expense')
       .reduce((sum, t) => sum + Number(t.amount), 0);
 
-    const totalBalance = totalInc - txExpense;
+    const totalBalance = totalCashInflows - allTxOutflows;
     const pendingMilkAmount = milkPending?.pendingAmount || 0;
 
-    // Monthly calculation
+    // Monthly calculation (exclude debt/loan cash flows from earned Income & normal Expense)
     const isThisMonth = (dateStr: string) => {
       const d = new Date(dateStr);
       return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
     };
 
     const monthTxIncome = txs
-      .filter((t) => t.type === 'income' && isThisMonth(t.date))
+      .filter((t) => t.type === 'income' && !isDebtTransaction(t) && isThisMonth(t.date))
       .reduce((sum, t) => sum + Number(t.amount), 0);
     const monthSwiggy = swiggy
       .filter((s) => isThisMonth(s.date))
@@ -95,7 +95,7 @@ export function DashboardStats() {
     const monthlyIncome = monthTxIncome + monthSwiggy;
 
     const monthlyExpense = txs
-      .filter((t) => t.type === 'expense' && isThisMonth(t.date))
+      .filter((t) => t.type === 'expense' && !isDebtTransaction(t) && isThisMonth(t.date))
       .reduce((sum, t) => sum + Number(t.amount), 0);
 
     const netSavings = monthlyIncome - monthlyExpense;

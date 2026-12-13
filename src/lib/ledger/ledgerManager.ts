@@ -43,7 +43,21 @@ export async function getLedgerContacts(): Promise<LedgerContact[]> {
         .maybeSingle();
 
       if (!error && data?.value && Array.isArray(data.value)) {
-        cached = data.value as unknown as LedgerContact[];
+        const remoteContacts = data.value as unknown as LedgerContact[];
+        const localContacts = cached || [];
+        const mergedMap = new Map<string, LedgerContact>();
+        for (const c of remoteContacts) {
+          if (c?.name) mergedMap.set(c.name.trim().toLowerCase(), c);
+        }
+        for (const c of localContacts) {
+          if (c?.name) {
+            const k = c.name.trim().toLowerCase();
+            if (!mergedMap.has(k)) {
+              mergedMap.set(k, c);
+            }
+          }
+        }
+        cached = Array.from(mergedMap.values());
         await setCache(CONTACTS_CACHE_KEY, cached);
       }
     } catch (e) {
@@ -70,6 +84,25 @@ export async function addLedgerContact(payload: {
     (c) => c.name.toLowerCase() === trimmedName.toLowerCase()
   );
   if (found) {
+    const nextPhone = payload.phone?.trim() || found.phone;
+    const nextNotes = payload.notes?.trim() || found.notes;
+    if (nextPhone !== found.phone || nextNotes !== found.notes) {
+      const updatedExisting = existing.map((c) =>
+        c.id === found.id ? { ...c, phone: nextPhone, notes: nextNotes } : c
+      );
+      await setCache(CONTACTS_CACHE_KEY, updatedExisting);
+      try {
+        const { error } = await supabase.from('app_settings').upsert({
+          key: 'ledger_contacts',
+          value: updatedExisting as any,
+          updated_at: new Date().toISOString(),
+        });
+        if (error) console.warn('Failed to update contact in Supabase:', error.message);
+      } catch (err) {
+        console.warn('Failed to update contact in Supabase:', err);
+      }
+      return { ...found, phone: nextPhone, notes: nextNotes };
+    }
     return found;
   }
 
@@ -184,6 +217,20 @@ export async function fetchLedgerOverview(): Promise<LedgerOverview> {
       status: d.status,
       createdAt: d.created_at,
     });
+  }
+
+  // Also include saved contacts that do not have any debt entries yet
+  for (const c of savedContacts) {
+    const personName = (c.name || 'Unnamed').trim();
+    const key = personName.toLowerCase();
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        displayName: personName,
+        phone: c.phone,
+        notes: c.notes,
+        entries: [],
+      });
+    }
   }
 
   // Calculate summaries for each contact

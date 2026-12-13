@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   Phone,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useLedgerOverview } from '@/lib/queries/hooks';
@@ -181,14 +182,24 @@ export default function DebtsPage() {
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between pt-1">
         {/* Search */}
         <div className="relative flex-1 max-w-sm">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-neutral-400" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400" />
           <input
             type="text"
             placeholder="Search person or account..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full rounded-xl border border-neutral-200 bg-white pl-8 pr-3 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-hidden"
+            className="w-full rounded-xl border border-neutral-200 bg-white pl-8 pr-8 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-hidden"
           />
+          {searchQuery.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 transition-colors"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Filter Tabs */}
@@ -392,6 +403,7 @@ export default function DebtsPage() {
         isOpen={isAddContactOpen}
         onClose={() => setIsAddContactOpen(false)}
         onContactCreated={(c) => {
+          refetch();
           setSelectedContactName(c.name);
         }}
       />

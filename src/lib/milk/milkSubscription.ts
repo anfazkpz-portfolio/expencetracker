@@ -378,7 +378,12 @@ export async function runMilkAutoBackfill(): Promise<BackfillResult> {
         }
       }
     } catch (err) {
-      console.error('Failed to insert backfilled milk logs to Supabase:', err);
+      const rawMsg = (err as { message?: string })?.message;
+      const msg =
+        typeof rawMsg === 'string' && rawMsg.includes('<!DOCTYPE html>')
+          ? 'Supabase unavailable or paused (queuing offline)'
+          : rawMsg || err;
+      console.warn('Failed to insert backfilled milk logs to Supabase (queuing offline):', msg);
     }
   }
 

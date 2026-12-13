@@ -76,18 +76,26 @@ export async function syncPendingOutbox(): Promise<{ synced: number; failed: num
       return { synced: 0, failed: 0 };
     }
 
+    let remaining = queue.length;
+
     for (const item of queue) {
       try {
         let success = false;
 
         switch (item.type) {
           case 'CREATE_TRANSACTION': {
-            const { error } = await supabase.from('transactions').insert([item.payload]);
+            const { id, ...rest } = item.payload || {};
+            const insertRow = typeof id === 'string' && !id.startsWith('opt_') ? item.payload : rest;
+            const { error } = await supabase.from('transactions').insert([insertRow]);
             if (!error) success = true;
             break;
           }
 
           case 'DELETE_TRANSACTION': {
+            if (typeof item.payload?.id === 'string' && item.payload.id.startsWith('opt_')) {
+              success = true;
+              break;
+            }
             const { error } = await supabase
               .from('transactions')
               .delete()
@@ -97,12 +105,18 @@ export async function syncPendingOutbox(): Promise<{ synced: number; failed: num
           }
 
           case 'CREATE_DEBT': {
-            const { error } = await supabase.from('debts').insert([item.payload]);
+            const { id, ...rest } = item.payload || {};
+            const insertRow = typeof id === 'string' && !id.startsWith('opt_') ? item.payload : rest;
+            const { error } = await supabase.from('debts').insert([insertRow]);
             if (!error) success = true;
             break;
           }
 
           case 'UPDATE_DEBT_STATUS': {
+            if (typeof item.payload?.id === 'string' && item.payload.id.startsWith('opt_')) {
+              success = true;
+              break;
+            }
             const { error } = await supabase
               .from('debts')
               .update({ status: item.payload.status })
@@ -112,9 +126,18 @@ export async function syncPendingOutbox(): Promise<{ synced: number; failed: num
           }
 
           case 'RECORD_DEBT_PAYMENT': {
-            // 1. Create transaction
+            // 1. Create transaction (strip optimistic id so Postgres generates a valid UUID)
             if (item.payload.transaction) {
-              await supabase.from('transactions').insert([item.payload.transaction]);
+              const { id: txId, ...txRest } = item.payload.transaction;
+              const txInsert =
+                typeof txId === 'string' && !txId.startsWith('opt_')
+                  ? item.payload.transaction
+                  : txRest;
+              await supabase.from('transactions').insert([txInsert]);
+            }
+            if (typeof item.payload?.debtId === 'string' && item.payload.debtId.startsWith('opt_')) {
+              success = true;
+              break;
             }
             // 2. Update debt paid_amount & status
             const updatePayload: any = {
@@ -133,13 +156,19 @@ export async function syncPendingOutbox(): Promise<{ synced: number; failed: num
           }
 
           case 'DELETE_DEBT': {
+            if (typeof item.payload?.id === 'string' && item.payload.id.startsWith('opt_')) {
+              success = true;
+              break;
+            }
             const { error } = await supabase.from('debts').delete().eq('id', item.payload.id);
             if (!error) success = true;
             break;
           }
 
           case 'RECORD_MILK_PAYMENT': {
-            const { error } = await supabase.from('transactions').insert([item.payload]);
+            const { id, ...rest } = item.payload || {};
+            const insertRow = typeof id === 'string' && !id.startsWith('opt_') ? item.payload : rest;
+            const { error } = await supabase.from('transactions').insert([insertRow]);
             if (!error) success = true;
             break;
           }
@@ -168,6 +197,8 @@ export async function syncPendingOutbox(): Promise<{ synced: number; failed: num
         if (success) {
           await removeSyncItem(item.id);
           synced++;
+          remaining = Math.max(0, remaining - 1);
+          await emitSyncStatus(remaining);
         } else {
           failed++;
         }

@@ -3,9 +3,11 @@
 import React, { useState } from 'react';
 import { Plus, Trash2, ArrowLeftRight, Search, ArrowUpRight, ArrowDownRight, X } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { useQueryClient } from '@tanstack/react-query';
 import { TransactionForm } from '@/components/TransactionForm';
 import { deleteTransaction } from '@/lib/supabase/api';
 import { useTransactions } from '@/lib/queries/hooks';
+import { QUERY_KEYS } from '@/lib/queries/keys';
 import { invalidateFinanceQueries } from '@/lib/queries/invalidation';
 import { formatCurrency, formatDateDDMMYYYY, formatDescription } from '@/lib/utils';
 import {
@@ -17,17 +19,28 @@ import {
 import type { Transaction, TransactionType } from '@/types/database';
 
 export default function TransactionsPage() {
+  const queryClient = useQueryClient();
   const { data: transactions = [], isLoading } = useTransactions(250);
   const [showAddForm, setShowAddForm] = useState<boolean>(false);
   const [filterType, setFilterType] = useState<'all' | TransactionType>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const handleDelete = async (id: string) => {
-    if (confirm('Delete this transaction?')) {
+    if (!confirm('Delete this transaction?')) return;
+    setDeletingId(id);
+    try {
+      // Optimistically remove from all cached transaction queries so totals update immediately
+      queryClient.setQueriesData<Transaction[]>(
+        { queryKey: QUERY_KEYS.transactionsRoot },
+        (old) => (old ? old.filter((t) => t.id !== id) : old)
+      );
       const ok = await deleteTransaction(id);
       if (ok) {
         invalidateFinanceQueries('transactions');
       }
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -118,14 +131,24 @@ export default function TransactionsPage() {
         </div>
 
         <div className="relative flex items-center max-w-xs w-full">
-          <Search className="absolute left-2.5 h-3.5 w-3.5 text-neutral-400" />
+          <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-neutral-400" />
           <input
             type="text"
             placeholder="Search category or note..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full rounded-xl border border-neutral-200 bg-white py-1.5 pl-8 pr-3 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-hidden transition-colors"
+            className="w-full rounded-xl border border-neutral-200 bg-white py-1.5 pl-8 pr-8 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-hidden transition-colors"
           />
+          {searchQuery.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 transition-colors"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -192,7 +215,9 @@ export default function TransactionsPage() {
                     <button
                       type="button"
                       onClick={() => handleDelete(tx.id)}
-                      className="opacity-70 sm:opacity-0 sm:group-hover:opacity-100 p-1 text-neutral-400 hover:text-rose-600 transition-opacity"
+                      disabled={deletingId === tx.id}
+                      aria-label="Delete transaction"
+                      className="rounded-lg p-1.5 text-neutral-400 hover:bg-rose-50 hover:text-rose-600 transition-colors disabled:opacity-40"
                       title="Delete entry"
                     >
                       <Trash2 className="h-3.5 w-3.5" />

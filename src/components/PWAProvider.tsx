@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { WifiOff, RefreshCw, CheckCircle2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { syncPendingOutbox, isDeviceOnline, SyncStatus } from '@/lib/offline/syncEngine';
@@ -10,6 +10,7 @@ export function PWAProvider() {
   const [pendingCount, setPendingCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const [showSyncedToast, setShowSyncedToast] = useState(false);
+  const prevPendingRef = useRef(0);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -75,17 +76,28 @@ export function PWAProvider() {
     // 3. Listen to internal sync status events
     const handleSyncStatus = (event: any) => {
       const status: SyncStatus = event.detail;
+      const hadPending = prevPendingRef.current > 0;
+      prevPendingRef.current = status.pendingCount;
       setIsOnline(status.isOnline);
       setPendingCount(status.pendingCount);
       setIsSyncing(status.isSyncing);
 
-      if (status.pendingCount === 0 && !status.isSyncing && pendingCount > 0) {
+      if (status.pendingCount === 0 && !status.isSyncing && hadPending) {
         setShowSyncedToast(true);
         setTimeout(() => setShowSyncedToast(false), 2500);
       }
     };
 
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible' && isDeviceOnline()) {
+        setIsOnline(true);
+        syncPendingOutbox();
+      }
+    };
+
     window.addEventListener('cashmanager:sync-status', handleSyncStatus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     // Initial check on mount
     syncPendingOutbox();
@@ -94,8 +106,19 @@ export function PWAProvider() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('cashmanager:sync-status', handleSyncStatus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [pendingCount]);
+  }, []);
+
+  const handleManualSync = async () => {
+    setIsOnline(isDeviceOnline());
+    const { synced } = await syncPendingOutbox();
+    if (synced > 0) {
+      setShowSyncedToast(true);
+      setTimeout(() => setShowSyncedToast(false), 2500);
+    }
+  };
 
   return (
     <div className="pointer-events-none fixed top-3 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center">
@@ -125,6 +148,26 @@ export function PWAProvider() {
             <span className="text-[11px] font-medium text-neutral-700">
               Syncing offline changes with database...
             </span>
+          </motion.div>
+        )}
+
+        {isOnline && !isSyncing && pendingCount > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: -20, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -20, scale: 0.95 }}
+            className="pointer-events-auto flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50/95 px-3 py-1 shadow-sm backdrop-blur-md"
+          >
+            <span className="text-[11px] font-medium text-amber-800">
+              {pendingCount} pending sync
+            </span>
+            <button
+              type="button"
+              onClick={handleManualSync}
+              className="rounded-full bg-amber-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-700 transition-colors"
+            >
+              Sync now
+            </button>
           </motion.div>
         )}
 

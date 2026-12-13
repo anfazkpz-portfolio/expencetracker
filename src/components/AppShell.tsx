@@ -1,11 +1,20 @@
 'use client';
 
 import React, { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { Sidebar } from '@/components/Sidebar';
 import { Navbar } from '@/components/Navbar';
 import { BottomNav } from '@/components/BottomNav';
-import { AIAssistantFAB } from '@/components/AIAssistantFAB';
-import { TransactionModal } from '@/components/TransactionModal';
+
+const AIAssistantFAB = dynamic(
+  () => import('@/components/AIAssistantFAB').then((mod) => mod.AIAssistantFAB),
+  { ssr: false }
+);
+
+const TransactionModal = dynamic(
+  () => import('@/components/TransactionModal').then((mod) => mod.TransactionModal),
+  { ssr: false }
+);
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);

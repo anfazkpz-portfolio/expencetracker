@@ -14,6 +14,8 @@ import {
   getCache,
   setCache,
   enqueueSync,
+  getSyncQueue,
+  removeSyncItem,
 } from '@/lib/offline/db';
 import { isDeviceOnline, emitSyncStatus } from '@/lib/offline/syncEngine';
 import {
@@ -34,6 +36,26 @@ const CACHE_KEYS = {
   DEBTS: 'cache_debts',
 };
 
+function isLocalUnsyncedId(id: string | undefined | null): boolean {
+  return typeof id === 'string' && (id.startsWith('opt_') || id.startsWith('offline-'));
+}
+
+/**
+ * Reconciles remote database rows with locally cached rows so unsynced
+ * optimistic/offline entries are never wiped out by a remote fetch.
+ */
+function reconcileRemoteWithCache<T extends { id: string }>(
+  remote: T[],
+  cached: T[] | null | undefined
+): T[] {
+  const localUnsynced = (cached || []).filter((item) => isLocalUnsyncedId(item.id));
+  if (localUnsynced.length === 0) return remote;
+
+  const remoteIds = new Set(remote.map((r) => r.id));
+  const preserved = localUnsynced.filter((item) => !remoteIds.has(item.id));
+  return [...preserved, ...remote];
+}
+
 // ---------------- TRANSACTIONS (LOCAL-FIRST & OPTIMISTIC) ----------------
 
 export async function fetchTransactions(limit = 150): Promise<Transaction[]> {
@@ -49,8 +71,16 @@ export async function fetchTransactions(limit = 150): Promise<Transaction[]> {
         .limit(limit);
 
       if (!error && data) {
-        await setCache(CACHE_KEYS.TRANSACTIONS, data);
-        return data;
+        const queue = await getSyncQueue();
+        const pendingDeleteIds = new Set(
+          queue
+            .filter((q) => q.type === 'DELETE_TRANSACTION' && q.payload?.id)
+            .map((q) => String(q.payload.id))
+        );
+        const filteredRemote = data.filter((item) => !pendingDeleteIds.has(item.id));
+        const reconciled = reconcileRemoteWithCache(filteredRemote, cached);
+        await setCache(CACHE_KEYS.TRANSACTIONS, reconciled);
+        return reconciled;
       }
     } catch (err) {
       console.warn('Network fetchTransactions failed, using local cache:', err);
@@ -111,6 +141,9 @@ export async function createTransaction(payload: {
           const current = (await getCache<Transaction[]>(CACHE_KEYS.TRANSACTIONS)) || [];
           const replaced = current.map((t) => (t.id === optimisticId ? data : t));
           await setCache(CACHE_KEYS.TRANSACTIONS, replaced);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('cashmanager:refresh', { detail: { scope: 'transactions' } }));
+          }
         } else if (error) {
           throw error;
         }
@@ -142,17 +175,41 @@ export async function createTransaction(payload: {
 }
 
 export async function deleteTransaction(id: string): Promise<boolean> {
-  // 1. Optimistic removal from cache
+  // 1. Optimistic removal from local IndexedDB cache
   const cached = (await getCache<Transaction[]>(CACHE_KEYS.TRANSACTIONS)) || [];
+  const targetTx = cached.find((t) => t.id === id);
   const filtered = cached.filter((t) => t.id !== id);
   await setCache(CACHE_KEYS.TRANSACTIONS, filtered);
 
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('cashmanager:refresh'));
+    window.dispatchEvent(new CustomEvent('cashmanager:refresh', { detail: { scope: 'transactions' } }));
   }
 
-  // 2. Sync to server or enqueue
-  if (isDeviceOnline() && !id.startsWith('opt_')) {
+  // 2. If optimistic item was still in the offline sync queue, remove its CREATE_TRANSACTION item
+  if (id.startsWith('opt_')) {
+    try {
+      const queue = await getSyncQueue();
+      for (const item of queue) {
+        if (
+          item.type === 'CREATE_TRANSACTION' &&
+          targetTx &&
+          item.payload?.amount === targetTx.amount &&
+          item.payload?.date === targetTx.date &&
+          item.payload?.category === targetTx.category &&
+          item.payload?.type === targetTx.type
+        ) {
+          await removeSyncItem(item.id);
+        }
+      }
+      await emitSyncStatus();
+    } catch {
+      // ignore queue cleanup errors
+    }
+    return true;
+  }
+
+  // 3. Sync deletion to Supabase or enqueue for offline sync
+  if (isDeviceOnline()) {
     try {
       const { error } = await supabase.from('transactions').delete().eq('id', id);
       if (error) throw error;
@@ -162,7 +219,7 @@ export async function deleteTransaction(id: string): Promise<boolean> {
       await enqueueSync('DELETE_TRANSACTION', { id });
       await emitSyncStatus();
     }
-  } else if (!id.startsWith('opt_')) {
+  } else {
     await enqueueSync('DELETE_TRANSACTION', { id });
     await emitSyncStatus();
   }
@@ -194,8 +251,9 @@ export async function fetchSwiggyIncomes(limit = 100): Promise<SwiggyIncome[]> {
             Number(s.deduction_amount || 0) -
             Number(s.fuel_expense || 0),
         }));
-        await setCache(CACHE_KEYS.SWIGGY, normalized);
-        return normalized;
+        const reconciled = reconcileRemoteWithCache(normalized, cached);
+        await setCache(CACHE_KEYS.SWIGGY, reconciled);
+        return reconciled;
       }
     } catch (err) {
       console.warn('Network fetchSwiggyIncomes failed, using local cache:', err);
@@ -247,31 +305,43 @@ export async function createSwiggyIncome(payload: {
     window.dispatchEvent(new CustomEvent('cashmanager:refresh'));
   }
 
-  const { data, error } = await supabase
-    .from('swiggy_income')
-    .insert([
-      {
-        date: payload.date || getTodayDateString(),
-        gross_amount: gross,
-        deduction_amount: ded,
-        deduction_reason: payload.deduction_reason?.trim() || null,
-        fuel_expense: fuel,
-        km_driven: km,
-      },
-    ])
-    .select()
-    .single();
+  if (isDeviceOnline()) {
+    try {
+      const { data, error } = await supabase
+        .from('swiggy_income')
+        .insert([
+          {
+            date: payload.date || getTodayDateString(),
+            gross_amount: gross,
+            deduction_amount: ded,
+            deduction_reason: payload.deduction_reason?.trim() || null,
+            fuel_expense: fuel,
+            km_driven: km,
+          },
+        ])
+        .select()
+        .single();
 
-  const finalData = data
-    ? {
-        ...data,
-        fuel_expense: Number(data.fuel_expense || fuel),
-        km_driven: Number(data.km_driven || km),
-        net_amount: net,
+      if (data && !error) {
+        const finalData: SwiggyIncome = {
+          ...data,
+          fuel_expense: Number(data.fuel_expense || fuel),
+          km_driven: Number(data.km_driven || km),
+          net_amount: net,
+        };
+        const current = (await getCache<SwiggyIncome[]>(CACHE_KEYS.SWIGGY)) || [];
+        await setCache(
+          CACHE_KEYS.SWIGGY,
+          current.map((s) => (s.id === optimisticId ? finalData : s))
+        );
+        return { data: finalData, error: null };
       }
-    : optimistic;
+    } catch (err) {
+      console.warn('Swiggy insert failed, keeping local cache entry:', err);
+    }
+  }
 
-  return { data: finalData, error: error ? new Error(error.message) : null };
+  return { data: optimistic, error: null };
 }
 
 export async function deleteSwiggyIncome(id: string): Promise<boolean> {
@@ -320,8 +390,9 @@ export async function fetchDailyMilkLogs(limit = 90): Promise<DailyMilkLog[]> {
       }
 
       if (!error && data) {
-        await setCache(CACHE_KEYS.MILK_LOGS, data);
-        return data;
+        const reconciled = reconcileRemoteWithCache(data, cached);
+        await setCache(CACHE_KEYS.MILK_LOGS, reconciled);
+        return reconciled;
       }
     } catch (err) {
       console.warn('Fetch milk logs error:', err);
@@ -398,6 +469,16 @@ export async function getPendingMilkBill(): Promise<{
         fetchDailyMilkLogs(1000), // all-time
         fetchTransactions(1000),  // all-time
       ]);
+
+      // Guard against overwriting valid cached summary with zeros when both fetches returned empty
+      if (
+        logs.length === 0 &&
+        txs.length === 0 &&
+        cachedPending &&
+        (cachedPending.totalIncurred > 0 || cachedPending.totalSettled > 0)
+      ) {
+        return cachedPending;
+      }
 
       // Total incurred = sum of all delivered days (status !== 'skipped') × ₹14
       const deliveredLogs = logs.filter((l) => l.status !== 'skipped');
@@ -572,11 +653,15 @@ export async function fetchDebts(limit = 150): Promise<DebtWithPaid[]> {
       ]);
 
       if (debtsRes.error) {
-        console.error('Error fetching debts:', debtsRes.error);
+        const msg =
+          typeof debtsRes.error.message === 'string' && debtsRes.error.message.includes('<!DOCTYPE html>')
+            ? `Supabase unavailable (HTTP ${debtsRes.status || 'error'})`
+            : debtsRes.error.message || debtsRes.error;
+        console.warn('Error fetching debts (using cached data):', msg);
         return cached || [];
       }
 
-      let rawDebts: Debt[] = debtsRes.data || [];
+      let rawDebts: Debt[] = reconcileRemoteWithCache(debtsRes.data || [], cached);
 
       // If database has 0 records on initial fresh environment, seed opening balances once
       if (rawDebts.length === 0) {
@@ -587,7 +672,7 @@ export async function fetchDebts(limit = 150): Promise<DebtWithPaid[]> {
           .order('created_at', { ascending: false })
           .limit(limit);
         if (!retry.error && retry.data) {
-          rawDebts = retry.data;
+          rawDebts = reconcileRemoteWithCache(retry.data, cached);
         }
       }
 
